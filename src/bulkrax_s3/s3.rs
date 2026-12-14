@@ -97,10 +97,10 @@ pub async fn stage_import_file(config: StageImportFileConfig, s3_client: &Client
         .into_string()
         .map_err(|err| anyhow!("Invalid string: {:?}", err))?;
     // TO DO: This will error if the object > 5 GB
-    let s3_object_copy = s3_client.copy_object()
+    let _ = s3_client.copy_object()
         .bucket(&config.bucket)
         .key(&new_key)
-        .copy_source(&source)
+        .copy_source(encode(&source))
         .send()
         .await?;
     let _ = s3_client.delete_object()
