@@ -37,16 +37,41 @@ pub struct JobQueueCommand {
     enqueued_at: i64,
 }
 
-#[derive(Default, Debug)]
+#[derive(Debug)]
+pub struct ImportFileInfo {
+    pub path_to_file: String,
+    pub user_email: String,
+    pub admin_set: Option<String>,
+}
+
+#[derive(Debug)]
 pub struct JobCommandConfiguration {
     pub class: String,
     pub queue: String,
-    pub target_file: String,
-    pub user_email: String,
-    pub admin_set: Option<String>,
+    pub staged_file: ImportFileInfo,
     pub retry: bool,
 }
 
+impl ImportFileInfo {
+    pub fn verify(&self) -> Result<()> {
+        if (self.path_to_file == "") || (self.user_email == "") {
+            Err(anyhow!("Missing required configuration: {:?}. Each job must specify an admin user's email address and the path to a file for upload.", self))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+impl JobCommandConfiguration {
+    pub fn verify(&self) -> Result<()> {
+        self.staged_file.verify()?;
+        if (self.class == "") || (self.queue == "") {
+            Err(anyhow!("Missing required configuration: {:?}. Each job must specify the Sidekiq queue and job class name.", self))
+        } else {
+            Ok(())
+        }
+    }
+}
 
 impl JobQueueCommand {
     fn new_job_id() -> String {
@@ -56,21 +81,16 @@ impl JobQueueCommand {
     }
 
     pub fn new(config: JobCommandConfiguration) -> Result<Self> {
-        if (config.class == "") || (config.queue == "") {
-            return Err(anyhow!("Missing required configuration: {:?}. Each job must specify the Sidekiq queue and job class name.", config))
-        }
-        if (config.target_file == "") || (config.user_email == "") {
-            return Err(anyhow!("Missing required configuration: {:?}. Each job must specify an admin user's email address and the path to a file for upload.", config))
-        }
+        config.verify()?;
         let dt = Utc::now();
         let timestamp: i64 = dt.timestamp();
         Ok(
             Self {
                 class: config.class,
                 queue: config.queue,
-                args: vec![Some(config.target_file),
-                        Some(config.user_email),
-                        config.admin_set
+                args: vec![Some(config.staged_file.path_to_file),
+                        Some(config.staged_file.user_email),
+                        config.staged_file.admin_set,
                 ],
                 retry: config.retry,
                 jid: JobQueueCommand::new_job_id(),
@@ -105,10 +125,12 @@ mod tests {
         let config = JobCommandConfiguration {
           class: "SidekiqJobClass".to_owned(),
           queue: "queue:sidekiq".to_owned(),
-          target_file: "/path/to/some-target-file.zip".to_owned(),
-          user_email: "admin@example.com".to_owned(),
-          admin_set: None,
-          ..Default::default()
+          staged_file: ImportFileInfo {
+              path_to_file: "/path/to/some-target-file.zip".to_owned(),
+                user_email: "admin@example.com".to_owned(),
+                admin_set: None,
+          },
+          retry: false,
         };
         let mut job_command = JobQueueCommand::new(config).unwrap();
         job_command.jid = "ae345bd3428".to_owned();
