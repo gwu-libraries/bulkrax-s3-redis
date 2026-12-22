@@ -5,8 +5,9 @@ use anyhow::{anyhow, Result};
 use tokio::fs::File;
 use tokio::io::AsyncWriteExt;
 use urlencoding::encode;
-
+use std::collections::HashMap;
 // wrapper struct to implement functionality for manipulating strings that serve as object keys in the S3 client methods
+#[derive(Debug)]
 pub struct S3ObjectKey(String);
 
 pub type LocalPathBuf = PathBuf; // used for writing import file to local fs
@@ -17,11 +18,13 @@ type SourceKey = S3ObjectKey; // source destination in S3 of import file (for co
 
 type DeleteKey = S3ObjectKey; // source destination in S3 of import file (for deletion)
 
+pub type S3Metadata = Option<HashMap<String, String>>;
+
 pub struct GetImportFileConfig {
     prefix: Option<String>,
     config: StageImportFileConfig
 }
-
+#[derive(Debug)]
 pub struct StageImportFileConfig {
     bucket: String,
     key: Option<String>,
@@ -29,12 +32,14 @@ pub struct StageImportFileConfig {
     local_path: String,
 }
 
+#[derive(Debug)]
 pub struct CleanupImportFileConfig {
     bucket: String,
     source_key: SourceKey,
     target_key: StagedKey,
     delete_key: DeleteKey,
     local_path: LocalPathBuf,
+    pub metadata: S3Metadata,
 }
 
 impl S3ObjectKey {
@@ -75,7 +80,7 @@ impl GetImportFileConfig {
         }
     }
 
-    pub async fn get_import_file_key(self, s3_client: &Client) -> Result<StageImportFileConfig> {
+    pub async fn get_import_file(self, s3_client: &Client) -> Result<StageImportFileConfig> {
 
         let prefix = self.prefix.as_ref().map(|s| s.as_str()).unwrap_or("");
         let s3_objects = s3_client.list_objects_v2()
@@ -112,6 +117,7 @@ impl StageImportFileConfig {
                 target_key,
                 delete_key,
                 local_path,
+                metadata: s3_object.metadata,
             }
         )
     }
@@ -135,6 +141,13 @@ impl CleanupImportFileConfig {
             .send()
             .await?;
         Ok(())
+    }
+
+    pub fn local_path_str(&self) -> Result<String> {
+        self.local_path
+            .clone()
+            .into_string()
+            .map_err(|err| anyhow!("Could not convert path to string: {:?}", err))
     }
 }
 
@@ -193,6 +206,93 @@ fn create_target_paths(config: &StageImportFileConfig, key: &str) -> Result<(Loc
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aws_sdk_s3::types::Object;
+    use aws_sdk_s3::primitives::ByteStream;
+    use aws_sdk_s3::operation::{get_object::GetObjectOutput};
+    use tokio::io::AsyncReadExt;
+
+    use aws_smithy_mocks::{mock, mock_client, Rule};
+    use tempfile::tempdir;
+
+    fn list_objects_output() -> ListObjectsV2Output {
+        let keys = [
+            "/some/aws/key/file_01.zip",
+            "/some/aws/key/file_02.zip",
+            "/some/aws/key/file_03.zip",
+        ];
+        let mut builder = ListObjectsV2Output::builder();
+        for key in keys {
+            let object = Object::builder()
+                .key(key)
+                .build();
+            builder = builder.contents(object);
+        }
+        builder.build()
+    }
+
+    fn get_object_output() -> GetObjectOutput {
+        GetObjectOutput::builder()
+            .body(ByteStream::from_static(b"Some bytes"))
+            .metadata("user_email".to_string(),
+                    "admin@example.com".to_string())
+            .build()
+    }
+
+    fn list_objects_rule() -> Rule {
+        let list_obj_rule = mock!(Client::list_objects_v2)
+            .match_requests(|req| req.bucket() == Some("some_bucket")
+                && req.prefix() == Some("some/aws/prefix")
+            )
+            .then_output( || list_objects_output());
+        list_obj_rule
+    }
+
+    fn get_object_rule() -> Rule {
+        let get_obj_rule = mock!(Client::get_object)
+            .match_requests(|req| req.bucket() == Some("some_bucket")
+                && req.key() == Some("some/aws/key/file_03.zip")
+            )
+            .then_output(|| get_object_output());
+        get_obj_rule
+    }
+
+    #[tokio::test]
+    async fn gets_key_of_last_file() {
+        let client = mock_client!(aws_sdk_s3, [&list_objects_rule()]);
+        let config = GetImportFileConfig {
+            prefix: Some("some/aws/prefix".into()),
+            config: StageImportFileConfig {
+                bucket: "some_bucket".into() ,
+                key: None,
+                prefix: "some/other/aws/prefix".into(),
+                local_path: "/data".into()
+            }
+        };
+        let results = config.get_import_file(&client).await;
+        assert_eq!(results.unwrap().key, Some("/some/aws/key/file_03.zip".to_string()));
+    }
+
+    #[tokio::test]
+    async fn fetches_and_persists_file() {
+        let client = mock_client!(aws_sdk_s3, [&get_object_rule()]);
+
+        let dir = tempdir().unwrap();
+
+        let staged_config = StageImportFileConfig {
+            bucket: "some_bucket".into(),
+            key: Some("some/aws/key/file_03.zip".into()),
+            prefix: "some/other/aws/prefix".into(),
+            local_path: dir.path().to_owned().into_string().unwrap(),
+        };
+        let result = staged_config.stage_import_file(&client).await.unwrap();
+        let mut local_file = File::open(result.local_path).await.unwrap();
+        let mut contents = String::new();
+        local_file.read_to_string(&mut contents).await.unwrap();
+        assert_eq!("Some bytes", contents);
+
+    }
+
+
 
     #[test]
     fn creates_keys_for_staging() {

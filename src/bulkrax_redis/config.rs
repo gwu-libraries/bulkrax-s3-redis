@@ -2,7 +2,7 @@ use serde::{Serialize};
 use hex;
 use rand::{self, Rng};
 use anyhow::{anyhow, Result};
-use chrono::Utc;
+use chrono::{Local, Utc};
 
 pub struct RedisConfig {
     host: String,
@@ -20,7 +20,7 @@ impl RedisConfig {
         }
     }
 
-    pub fn to_url(self) -> String {
+    pub fn to_url(&self) -> String {
         let Self {host, port, password} = self;
         format!("redis://:{password}@{host}:{port}")
     }
@@ -53,6 +53,7 @@ pub struct JobCommandConfiguration {
 }
 
 impl ImportFileInfo {
+
     pub fn verify(&self) -> Result<()> {
         if (self.path_to_file == "") || (self.user_email == "") {
             Err(anyhow!("Missing required configuration: {:?}. Each job must specify an admin user's email address and the path to a file for upload.", self))
