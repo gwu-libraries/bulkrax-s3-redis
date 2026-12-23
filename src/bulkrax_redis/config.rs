@@ -4,6 +4,7 @@ use rand::{self, Rng};
 use anyhow::{anyhow, Result};
 use chrono::{Local, Utc};
 
+#[derive(Debug)]
 pub struct RedisConfig {
     host: String,
     port: String,
